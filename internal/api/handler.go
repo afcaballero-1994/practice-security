@@ -88,12 +88,19 @@ func (handler *Handler) Order(responseWriter http.ResponseWriter, request *http.
 }
 
 func (handler *Handler) Products(responseWriter http.ResponseWriter, request *http.Request) {
+	responseWriter.Header().Set("Access-Control-Allow-Origin", "*")
 	products, err := handler.productStore.ListAllProducts(request.Context())
 	if err != nil {
 		handler.internalError(responseWriter, request, err)
 		return
 	}
 	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"products": products})
+}
+
+func (handler *Handler) ProductsOption(rw http.ResponseWriter, r *http.Request) {
+	rw.Header().Set("Access-Control-Allow-Origin", "*")
+	rw.Header().Set("Access-Control-Allow-Methods", "GET")
+	rw.WriteHeader(http.StatusNoContent)
 }
 
 func (handler *Handler) WarehouseOrders(responseWriter http.ResponseWriter, request *http.Request) {
