@@ -79,7 +79,7 @@ func ExtractTaxDocumentArchive(encryptionKeyring Keyring, contents []byte, extra
 		if err != nil {
 			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Choose a valid ZIP archive.", StatusCode: 400}
 		}
-		contentType, fileExtension, accepted := detectDocumentType(entryContents)
+		contentType, _, accepted := detectDocumentType(entryContents)
 		if !accepted {
 			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Document type not supported.", StatusCode: 400}
 		}
@@ -98,7 +98,7 @@ strings.Contains(storagePath, "\\") || filepath.IsAbs(entry.Name) || err != nil{
 		}
 		plannedEntries = append(plannedEntries, plannedArchiveEntry{
 			destination: storagePath, contents: storedContents, encrypted: encrypted,
-			document: ExtractedTaxDocument{OriginalName: entry.Name, StoragePath: storagePath + fileExtension, ContentType: contentType},
+			document: ExtractedTaxDocument{OriginalName: entry.Name, StoragePath: storagePath, ContentType: contentType},
 		})
 	}
 
