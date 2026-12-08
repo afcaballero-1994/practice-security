@@ -48,6 +48,13 @@ func (logger *Logger) Event(eventName string, fields map[string]any) error {
 }
 
 var sensitiveFields = map[string]struct{}{
+	"email": {},
+	"shippingName": {},
+	"shippingAddress": {},
+	"shippingCity": {},
+	"shippingRegion": {},
+	"shippingPostalCode": {},
+	"originalName": {},
 	"sessionId": {},
 	"resetToken": {},
 	"resetLink": {},
