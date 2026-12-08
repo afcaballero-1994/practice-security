@@ -110,6 +110,19 @@ func (handler *authHandler) Login(responseWriter http.ResponseWriter, request *h
 		http.Redirect(responseWriter, request, "/login/totp", http.StatusFound)
 		return
 	}
+	needRehash := passwords.NeedsRehash(user.PasswordHash)
+	if needRehash {
+		newHash, err := passwords.Hash(password)
+		if err != nil {
+			handler.internalError(responseWriter, request, err)
+			return
+		}
+		err = handler.accounts.UpdatePasswordHash(request.Context(), user.ID, newHash)
+		if err != nil {
+			handler.internalError(responseWriter, request, err)
+			return
+		}
+	}
 
 	session, err := handler.accounts.CreateSession(request.Context(), user.ID)
 	if err != nil {
