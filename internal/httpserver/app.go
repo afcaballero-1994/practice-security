@@ -101,7 +101,7 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 		logger,
 		unboundedPublicProductResults,
 	)
-	
+
 	uploadHandler := uploads.NewHandler(
 		accountStore,
 		uploadStore,
@@ -214,8 +214,13 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 		}
 	})
 
-dynamicHandler := validateRequestOrigin(options.AppOrigin, renderer)((dynamicMux))
-	
+	dynamicHandler := applyMiddleware(dynamicMux, fixedWindowRateLimiter(rateLimitOptions{
+		window:  time.Minute * 1,
+		maximum: 100,
+		key:     clientIPKeyWithTrustedProxies(options.TrustedProxyHops),
+	}),
+		validateRequestOrigin(options.AppOrigin, renderer),
+	)
 
 	mainMux := http.NewServeMux()
 	mainMux.HandleFunc("GET /health", func(responseWriter http.ResponseWriter, _ *http.Request) {

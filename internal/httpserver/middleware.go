@@ -30,11 +30,10 @@ func applyMiddleware(handler http.Handler, middlewareChain ...middleware) http.H
 	return handler
 }
 
-
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		nonce := httpx.CSPNonce(request.Context())
-		responseWriter.Header().Set("Content-Security-Policy", `default-src 'self'; script-src 'self' 'nonce-` +nonce + `'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'` )
+		responseWriter.Header().Set("Content-Security-Policy", `default-src 'self'; script-src 'self' 'nonce-`+nonce+`'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`)
 		responseWriter.Header().Set("X-Content-Type-Options", "nosniff")
 		responseWriter.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		responseWriter.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -53,20 +52,20 @@ func securityHeaders(next http.Handler) http.Handler {
 
 func validateRequestOrigin(origin string, tmpl *templates.Renderer) middleware {
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request){
+		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodPost {
 				originReq := request.Header.Get("Origin")
 				if originReq == "" {
-					
+
 					parsed, err := url.Parse(request.Referer())
-					if err != nil || parsed.Scheme == "" || parsed.Host == ""{
+					if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 						err = httpx.RespondWithErrorPage(responseWriter, tmpl, http.StatusForbidden, "Origin", "Forbidden request")
 						if err != nil {
 							http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 						}
 						return
 					}
-					originReq = parsed.Scheme + "://"  + parsed.Host
+					originReq = parsed.Scheme + "://" + parsed.Host
 				}
 				if originReq != origin {
 					err := httpx.RespondWithErrorPage(responseWriter, tmpl, http.StatusForbidden, "Origin", "Forbidden request")
@@ -233,8 +232,17 @@ func (limiter *fixedWindowLimiter) reject(responseWriter http.ResponseWriter, re
 
 func fixedWindowRateLimiter(options rateLimitOptions) middleware {
 	validateRateLimitOptions(options)
+	limiter := newFixedWindowLimiter(options)
 	return func(next http.Handler) http.Handler {
-		return next
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			state, stop := limiter.consume(r)
+			if stop {
+				limiter.reject(w, r, state)
+				return
+			}
+			setRateLimitHeaders(w, state)
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 
