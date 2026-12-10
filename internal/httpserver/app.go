@@ -138,6 +138,12 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 	if err != nil {
 		return nil, err
 	}
+
+	respondErrorLimiter := func(w http.ResponseWriter, r *http.Request, rls rateLimitState) {
+		if err := httpx.RespondWithErrorPage(w, renderer, http.StatusTooManyRequests, "Too many request", "Try again later"); err != nil {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		}
+	}
 	productAPILimiter := fixedWindowRateLimiter(rateLimitOptions{
 		window:  time.Minute * 1,
 		maximum: 30,
@@ -148,6 +154,41 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 				map[string]string{"error": "Too many requests"})
 		},
 	})
+
+	loginLimiter := fixedWindowRateLimiter(rateLimitOptions{
+		window:  time.Minute * 15,
+		maximum: 20,
+		key:     clientIPKeyWithTrustedProxies(options.TrustedProxyHops),
+		onLimit: respondErrorLimiter,
+	})
+
+	passwordLimiter := fixedWindowRateLimiter(rateLimitOptions{
+		window:  time.Hour * 1,
+		maximum: 10,
+		key:     clientIPKeyWithTrustedProxies(options.TrustedProxyHops),
+		onLimit: respondErrorLimiter,
+	})
+
+	emailHelper := func(r *http.Request) string {
+		email := r.PostForm.Get("email")
+		trimEmail := accounts.NormalizeEmail(email)
+
+		return trimEmail
+	}
+	accountLoginLimiter := fixedWindowRateLimiter(rateLimitOptions{
+		window:  time.Minute * 15,
+		maximum: 5,
+		key:     emailHelper,
+		onLimit: respondErrorLimiter,
+	})
+
+	accountPasswordLimiter := fixedWindowRateLimiter(rateLimitOptions{
+		window:  time.Hour * 1,
+		maximum: 3,
+		key:     emailHelper,
+		onLimit: respondErrorLimiter,
+	})
+
 	dynamicMux := http.NewServeMux()
 	dynamicMux.HandleFunc("GET /{$}", storefrontHandler.Storefront)
 	dynamicMux.HandleFunc("GET /search", storefrontHandler.Search)
@@ -159,16 +200,16 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 	dynamicMux.HandleFunc("GET /api/integrations/warehouse/orders", apiHandler.WarehouseOrders)
 	dynamicMux.Handle("POST /products/{id}/reviews", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(reviewHandler.Create)))
 	dynamicMux.HandleFunc("GET /login", authenticationHandler.LoginPage)
-	dynamicMux.Handle("POST /login", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.Login)))
+	dynamicMux.Handle("POST /login", parseForm(options.MaxRequestBodyBytes, renderer)(loginLimiter(accountLoginLimiter(http.HandlerFunc(authenticationHandler.Login)))))
 	dynamicMux.HandleFunc("GET /login/totp", authenticationHandler.TOTPLoginPage)
-	dynamicMux.Handle("POST /login/totp", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.TOTPLogin)))
+	dynamicMux.Handle("POST /login/totp", parseForm(options.MaxRequestBodyBytes, renderer)(loginLimiter(http.HandlerFunc(authenticationHandler.TOTPLogin))))
 	dynamicMux.HandleFunc("POST /login/totp/cancel", authenticationHandler.CancelTOTPLogin)
 	dynamicMux.HandleFunc("GET /signup", authenticationHandler.SignupPage)
 	dynamicMux.Handle("POST /signup", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.Signup)))
 	dynamicMux.HandleFunc("GET /recover-mfa", authenticationHandler.MFARecoveryPage)
 	dynamicMux.Handle("POST /recover-mfa", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.RecoverMFA)))
 	dynamicMux.HandleFunc("GET /password-reset", authenticationHandler.PasswordResetRequestPage)
-	dynamicMux.Handle("POST /password-reset", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.RequestPasswordReset)))
+	dynamicMux.Handle("POST /password-reset", parseForm(options.MaxRequestBodyBytes, renderer)(passwordLimiter(accountPasswordLimiter((http.HandlerFunc(authenticationHandler.RequestPasswordReset))))))
 	dynamicMux.HandleFunc("GET /password-reset/{token}", authenticationHandler.PasswordResetPage)
 	dynamicMux.Handle("POST /password-reset/{token}", parseForm(options.MaxRequestBodyBytes, renderer)(http.HandlerFunc(authenticationHandler.ResetPassword)))
 	dynamicMux.HandleFunc("POST /logout", authenticationHandler.Logout)
