@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -32,6 +32,7 @@ type Config struct {
 	PawPalAPIKey               string
 	AppOrigin                  string
 	Port                       int
+	TrustedProxyHops           int
 	DatabasePath               string
 	AcornFulfillmentDelay      time.Duration
 	MaxRequestBodyBytes        int64
@@ -40,7 +41,6 @@ type Config struct {
 	ActiveEncryptionKeyVersion string
 	EncryptionKeys             map[string][32]byte
 	DownloadSigningKey         [32]byte
-	TrustedProxyHops           int
 }
 
 type AttackerLabConfig struct {
@@ -48,22 +48,38 @@ type AttackerLabConfig struct {
 }
 
 func Load(workingDirectory string) (Config, error) {
-	return Parse(processEnvironment(workingDirectory), workingDirectory)
+	environment, err := loadEnvironment(filepath.Join(workingDirectory, ".env"))
+	if err != nil {
+		return Config{}, err
+	}
+
+	return Parse(environment, workingDirectory)
 }
 
 func LoadAttackerLab(workingDirectory string) (AttackerLabConfig, error) {
-	return ParseAttackerLab(processEnvironment(workingDirectory))
+	environment, err := loadEnvironment(filepath.Join(workingDirectory, ".env"))
+	if err != nil {
+		return AttackerLabConfig{}, err
+	}
+
+	return ParseAttackerLab(environment)
 }
 
 func Parse(environment map[string]string, workingDirectory string) (Config, error) {
-	apiKey, err := requireEnvironmentVariable(environment, "PAWPAL_API_KEY")
+	pawPalAPIKey, err := requireEnvironmentVariable(environment, "PAWPAL_API_KEY")
 	if err != nil {
 		return Config{}, err
 	}
-	trustedProxyHops, err := parseNonNegativeInteger(valueOrDefault(environment, "TRUST_PROXY_HOPS", strconv.Itoa(0)), "TRUST_PROXY_HOPS")
+
+	downloadSigningKeyValue, err := requireEnvironmentVariable(environment, "DOWNLOAD_SIGNING_KEY")
 	if err != nil {
 		return Config{}, err
 	}
+	downloadSigningKey, err := parseKey(downloadSigningKeyValue, "DOWNLOAD_SIGNING_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+
 	port, err := parseNonNegativeInteger(valueOrDefault(environment, "PORT", strconv.Itoa(defaultPort)), "PORT")
 	if err != nil {
 		return Config{}, err
@@ -71,6 +87,11 @@ func Parse(environment map[string]string, workingDirectory string) (Config, erro
 	if port > 65_535 {
 		return Config{}, errors.New("PORT must be no greater than 65535")
 	}
+	trustedProxyHops, err := parseNonNegativeInteger(valueOrDefault(environment, "TRUST_PROXY_HOPS", "0"), "TRUST_PROXY_HOPS")
+	if err != nil {
+		return Config{}, err
+	}
+
 	appOrigin, err := parseOrigin(valueOrDefault(environment, "APP_ORIGIN", defaultAppOrigin))
 	if err != nil {
 		return Config{}, err
@@ -90,19 +111,12 @@ func Parse(environment map[string]string, workingDirectory string) (Config, erro
 	if databasePath == "" {
 		databasePath = filepath.Join(workingDirectory, "data", defaultDatabaseFilename)
 	}
-	downloadKeyValue, err := requireEnvironmentVariable(environment, "DOWNLOAD_SIGNING_KEY")
-	if err != nil {
-		return Config{}, err
-	}
-	downloadSigningKey, err := parseEncryptionKey(downloadKeyValue, "DOWNLOAD_SIGNING_KEY")
-	if err != nil {
-		return Config{}, err
-	}
 
 	return Config{
-		PawPalAPIKey:               apiKey,
+		PawPalAPIKey:               pawPalAPIKey,
 		AppOrigin:                  appOrigin,
 		Port:                       port,
+		TrustedProxyHops:           trustedProxyHops,
 		DatabasePath:               databasePath,
 		AcornFulfillmentDelay:      acornFulfillmentDelay,
 		MaxRequestBodyBytes:        MaxRequestBodyBytes,
@@ -111,7 +125,6 @@ func Parse(environment map[string]string, workingDirectory string) (Config, erro
 		ActiveEncryptionKeyVersion: activeEncryptionKeyVersion,
 		EncryptionKeys:             encryptionKeys,
 		DownloadSigningKey:         downloadSigningKey,
-		TrustedProxyHops:           trustedProxyHops,
 	}, nil
 }
 
@@ -126,28 +139,28 @@ func ParseAttackerLab(environment map[string]string) (AttackerLabConfig, error) 
 	return AttackerLabConfig{Port: port}, nil
 }
 
-func readEnvFile(workingDirectory string) (map[string]string, error) {
-	envPath := filepath.Join(workingDirectory, ".env")
-	envMap, err := godotenv.Read(envPath)
+func loadEnvironment(dotenvPath string) (map[string]string, error) {
+	environment := make(map[string]string)
+	dotenvValues, err := godotenv.Read(dotenvPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("not able to load .env file: %v\n", err)
-		return nil, err
+		return nil, fmt.Errorf("read %s: %w", dotenvPath, err)
 	}
-	return envMap, nil
-}
-
-func processEnvironment(workingDirectory string) map[string]string {
-	environment, err := readEnvFile(workingDirectory)
-	if err != nil {
-		return nil
-	}
+	maps.Copy(environment, dotenvValues)
 	for _, entry := range os.Environ() {
 		name, value, found := strings.Cut(entry, "=")
 		if found {
 			environment[name] = value
 		}
 	}
-	return environment
+	return environment, nil
+}
+
+func requireEnvironmentVariable(environment map[string]string, name string) (string, error) {
+	value := environment[name]
+	if value == "" {
+		return "", fmt.Errorf("missing required environment variable: %s", name)
+	}
+	return value, nil
 }
 
 func valueOrDefault(environment map[string]string, name, fallback string) string {
@@ -184,19 +197,12 @@ func parseDelay(value string) (time.Duration, error) {
 	return time.Duration(milliseconds * float64(time.Millisecond)), nil
 }
 
-func parseOptionalEncryptionKeys(environment map[string]string) (string, map[string][32]byte, error) {
-	_, hasActiveVersion := environment[activeEncryptionVersionEnv]
-	hasEncryptionKey := false
-	for name := range environment {
-		if strings.HasPrefix(name, encryptionKeyEnvPrefix) {
-			hasEncryptionKey = true
-			break
-		}
+func parseKey(value, name string) ([32]byte, error) {
+	decoded, err := hex.DecodeString(value)
+	if err != nil || len(decoded) != 32 {
+		return [32]byte{}, fmt.Errorf("%s must be exactly 64 hexadecimal characters", name)
 	}
-	if !hasActiveVersion && !hasEncryptionKey {
-		return "", nil, nil
-	}
-	return parseEncryptionKeys(environment)
+	return [32]byte(decoded), nil
 }
 
 func parseEncryptionKeys(environment map[string]string) (string, map[string][32]byte, error) {
@@ -255,13 +261,4 @@ func normalizeEncryptionVersion(version string) (string, error) {
 		}
 	}
 	return normalized, nil
-}
-
-func requireEnvironmentVariable(environment map[string]string, name string) (string, error) {
-	value := environment[name]
-
-	if value == "" {
-		return "", fmt.Errorf("missing required environment variable: %s", name)
-	}
-	return value, nil
 }

@@ -25,7 +25,6 @@ type serializedShippingDetails struct {
 }
 
 func EncryptShippingDetails(details ShippingDetails, keyring *storage.Keyring) (string, error) {
-	
 	plaintext, err := json.Marshal(details)
 	if err != nil {
 		return "", fmt.Errorf("serialize shipping details: %w", err)
@@ -34,17 +33,16 @@ func EncryptShippingDetails(details ShippingDetails, keyring *storage.Keyring) (
 	if err != nil {
 		return "", fmt.Errorf("encrypt shipping details: %w", err)
 	}
-	
 	return encrypted, nil
 }
 
 func DecryptShippingDetails(serialized string, keyring *storage.Keyring) (ShippingDetails, error) {
-	var details serializedShippingDetails
-	data, err := keyring.Decrypt(serialized)
+	plaintext, err := keyring.Decrypt(serialized)
 	if err != nil {
-		return ShippingDetails{}, errors.New("issues decrypting data")
+		return ShippingDetails{}, fmt.Errorf("decrypt shipping details: %w", err)
 	}
-	if err := json.Unmarshal(data, &details); err != nil || details.Name == nil || details.Address == nil || details.City == nil || details.Region == nil || details.PostalCode == nil {
+	var details serializedShippingDetails
+	if err := json.Unmarshal(plaintext, &details); err != nil || details.Name == nil || details.Address == nil || details.City == nil || details.Region == nil || details.PostalCode == nil {
 		return ShippingDetails{}, errors.New("invalid shipping details")
 	}
 	return ShippingDetails{

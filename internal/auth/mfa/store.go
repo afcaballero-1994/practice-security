@@ -129,23 +129,20 @@ func verifyAt(code, secret string, timestamp time.Time) bool {
 }
 
 func (store *Store) VerifyAndConsume(ctx context.Context, userID int64, code, secret string) (bool, error) {
-	if code == "" {
-		return false, fmt.Errorf("no code") 
+	now := store.now()
+	if !verifyAt(code, secret, now) {
+		return false, nil
 	}
-	tnow := store.now()
-	diff := (tnow.Unix()) / totpPeriodSeconds
-	results, err := store.queries.ConsumeTOTPStep(ctx, dbgen.ConsumeTOTPStepParams {
-		UserID: userID,
-		TimeStep: &diff,
-	})
+	timeStep := now.Unix() / totpPeriodSeconds
+	result, err := store.queries.ConsumeTOTPStep(ctx, dbgen.ConsumeTOTPStepParams{TimeStep: &timeStep, UserID: userID})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("consume TOTP time step: %w", err)
 	}
-	rowaff, err := results.RowsAffected()
+	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("count consumed TOTP time steps: %w", err)
 	}
-	return rowaff == 1, nil
+	return rowsAffected == 1, nil
 }
 
 func (store *Store) ConfirmEnrollment(ctx context.Context, userID int64) ([]string, error) {
@@ -294,18 +291,18 @@ func (store *Store) DeleteChallenge(ctx context.Context, token string) error {
 }
 
 func (store *Store) ConsumeBackupCode(ctx context.Context, userID int64, code string) (bool, error) {
-	result, err := store.queries.ConsumeTOTPBackupCode(ctx, dbgen.ConsumeTOTPBackupCodeParams {
-		UserID: userID,
+	result, err := store.queries.ConsumeTOTPBackupCode(ctx, dbgen.ConsumeTOTPBackupCodeParams{
+		UserID:   userID,
 		CodeHash: hashToken(code),
 	})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("consume TOTP backup code: %w", err)
 	}
-	raffected, err := result.RowsAffected()
+	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("count consumed TOTP backup codes: %w", err)
 	}
-	return raffected == 1, nil
+	return rowsAffected == 1, nil
 }
 
 func (store *Store) CountRecentRecoveryFailures(ctx context.Context, email string) (int64, error) {

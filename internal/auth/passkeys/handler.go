@@ -374,13 +374,6 @@ func (handler *Handler) passkeyResponse(responseWriter http.ResponseWriter, requ
 	return challengeID, returnTo, responseFields, nil
 }
 
-func unsafeReturnTo(value string) string {
-	if value == "" {
-		return "/"
-	}
-	return value
-}
-
 func responseCredentialID(responseFields map[string]json.RawMessage) (string, bool) {
 	credentialID, err := stringField(responseFields, "id")
 	return credentialID, err == nil && credentialID != ""

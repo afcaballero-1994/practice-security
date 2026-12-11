@@ -101,8 +101,7 @@ func (handler *Handler) Download(responseWriter http.ResponseWriter, request *ht
 		handler.internalError(responseWriter, request, err)
 		return
 	}
-	if (!found || current.Session.UserID != file.UserID) &&
-		(current.User.Role != "support" && current.User.Role != "admin") {
+	if !found || (file.UserID != current.User.ID && current.User.Role != "support" && current.User.Role != "admin") {
 		handler.fileNotFound(responseWriter)
 		return
 	}

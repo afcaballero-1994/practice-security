@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"time"
-	"unsafe"
 
 	"github.com/bootdotdev/learn-web-security/internal/accounts"
 )
@@ -39,17 +38,10 @@ func RequireWithReturnTo(responseWriter http.ResponseWriter, request *http.Reque
 	return accounts.CurrentSession{}, false, nil
 }
 
-func CSRFTokensMatch(expectedToken, actualToken string) bool {
-	if len(expectedToken) != len(actualToken) {
-		return false
-	}
-	expectedBytes := unsafe.Slice(unsafe.StringData(expectedToken), len(expectedToken))
-	actualBytes := unsafe.Slice(unsafe.StringData(actualToken), len(actualToken))
-	result := subtle.ConstantTimeCompare(expectedBytes, actualBytes)
-	if result == 1 {
-		return true
-	}
-	return false
+func CSRFTokensMatch(expected, actual string) bool {
+	expectedBytes := []byte(expected)
+	actualBytes := []byte(actual)
+	return len(expectedBytes) == len(actualBytes) && subtle.ConstantTimeCompare(expectedBytes, actualBytes) == 1
 }
 
 func HasRecentAuthentication(current accounts.CurrentSession, now time.Time) bool {
@@ -62,24 +54,24 @@ func HasRecentAuthentication(current accounts.CurrentSession, now time.Time) boo
 
 func SetCookie(responseWriter http.ResponseWriter, session accounts.Session) {
 	http.SetCookie(responseWriter, &http.Cookie{
-		Name:  CookieName,
-		Value: session.Token,
-		Path:  "/",
-		Expires: session.ExpiresAt,
-		Secure: true,
+		Name:     CookieName,
+		Value:    session.Token,
+		Path:     "/",
+		Expires:  session.ExpiresAt,
 		HttpOnly: true,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
 func ClearCookie(responseWriter http.ResponseWriter) {
 	http.SetCookie(responseWriter, &http.Cookie{
-		Name:    CookieName,
-		Path:    "/",
-		Expires: time.Unix(0, 0),
-		MaxAge:  -1,
-		Secure: true,
+		Name:     CookieName,
+		Path:     "/",
+		Expires:  time.Unix(0, 0),
+		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
 }

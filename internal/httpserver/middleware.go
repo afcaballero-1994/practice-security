@@ -1,8 +1,7 @@
-//lint:file-ignore U1000 Some code in this file is used later
-
 package httpserver
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/bootdotdev/learn-web-security/internal/httpx"
 	"github.com/bootdotdev/learn-web-security/internal/logging"
@@ -23,6 +23,12 @@ import (
 
 type middleware func(http.Handler) http.Handler
 
+type contextKey string
+
+const (
+	requestIDContextKey contextKey = "request-id"
+)
+
 func applyMiddleware(handler http.Handler, middlewareChain ...middleware) http.Handler {
 	for _, currentMiddleware := range slices.Backward(middlewareChain) {
 		handler = currentMiddleware(handler)
@@ -30,54 +36,65 @@ func applyMiddleware(handler http.Handler, middlewareChain ...middleware) http.H
 	return handler
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+func assignRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		nonce := httpx.CSPNonce(request.Context())
-		responseWriter.Header().Set("Content-Security-Policy", `default-src 'self'; script-src 'self' 'nonce-`+nonce+`'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`)
-		responseWriter.Header().Set("X-Content-Type-Options", "nosniff")
-		responseWriter.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		responseWriter.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-
-		responseWriter.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		responseWriter.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		responseWriter.Header().Set("Origin-Agent-Cluster", "?1")
-		responseWriter.Header().Set("X-DNS-Prefetch-Control", "off")
-		responseWriter.Header().Set("X-Download-Options", "noopen")
-		responseWriter.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
-		responseWriter.Header().Set("X-XSS-Protection", "0")
-
+		requestID := uuid.NewV4()
+		responseWriter.Header().Set("X-Request-ID", requestID.String())
+		request = request.WithContext(context.WithValue(request.Context(), requestIDContextKey, requestID))
 		next.ServeHTTP(responseWriter, request)
 	})
 }
 
-func validateRequestOrigin(origin string, tmpl *templates.Renderer) middleware {
+func requestID(ctx context.Context) uuid.UUID {
+	identifier, _ := ctx.Value(requestIDContextKey).(uuid.UUID)
+	return identifier
+}
+
+func validateRequestOrigin(appOrigin string, renderer *templates.Renderer) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-			if request.Method == http.MethodPost {
-				originReq := request.Header.Get("Origin")
-				if originReq == "" {
+			if request.Method != http.MethodPost {
+				next.ServeHTTP(responseWriter, request)
+				return
+			}
 
-					parsed, err := url.Parse(request.Referer())
-					if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-						err = httpx.RespondWithErrorPage(responseWriter, tmpl, http.StatusForbidden, "Origin", "Forbidden request")
-						if err != nil {
-							http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-						}
-						return
-					}
-					originReq = parsed.Scheme + "://" + parsed.Host
-				}
-				if originReq != origin {
-					err := httpx.RespondWithErrorPage(responseWriter, tmpl, http.StatusForbidden, "Origin", "Forbidden request")
-					if err != nil {
-						http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-					}
+			origin := request.Header.Get("Origin")
+			if origin == appOrigin {
+				next.ServeHTTP(responseWriter, request)
+				return
+			}
+			if origin == "" {
+				referer := request.Header.Get("Referer")
+				parsedReferer, err := url.Parse(referer)
+				if err == nil && referer != "" && parsedReferer.Scheme+"://"+parsedReferer.Host == appOrigin {
+					next.ServeHTTP(responseWriter, request)
 					return
 				}
 			}
-			next.ServeHTTP(responseWriter, request)
+
+			if err := httpx.RespondWithErrorPage(responseWriter, renderer, http.StatusForbidden, "Forbidden", "This request did not come from Bearly Secure."); err != nil {
+				http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			}
 		})
 	}
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		nonce := httpx.CSPNonce(request.Context())
+		responseWriter.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")
+		responseWriter.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		responseWriter.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		responseWriter.Header().Set("Origin-Agent-Cluster", "?1")
+		responseWriter.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		responseWriter.Header().Set("X-Content-Type-Options", "nosniff")
+		responseWriter.Header().Set("X-DNS-Prefetch-Control", "off")
+		responseWriter.Header().Set("X-Download-Options", "noopen")
+		responseWriter.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		responseWriter.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
+		responseWriter.Header().Set("X-XSS-Protection", "0")
+		next.ServeHTTP(responseWriter, request)
+	})
 }
 
 func cspNonce(next http.Handler) http.Handler {
@@ -113,43 +130,40 @@ func recoverPanics(logger *logging.Logger, renderer *templates.Renderer) middlew
 	}
 }
 
-func LoadShedder(concurrencyCap int, delaySeconds int) func(http.Handler) http.Handler {
-	if concurrencyCap <= 0 || delaySeconds <= 0 {
-		panic("Both values needs to be positive")
+func LoadShedder(maxConcurrent, retryAfterSeconds int) func(http.Handler) http.Handler {
+	if maxConcurrent <= 0 {
+		panic("in-flight limit must be positive")
 	}
-	requestsPool := make(chan struct{}, concurrencyCap)
+	if retryAfterSeconds <= 0 {
+		panic("retry delay must be positive")
+	}
+	capacity := make(chan struct{}, maxConcurrent)
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-In-Flight-Limit", strconv.Itoa(concurrencyCap))
+		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			responseWriter.Header().Set("X-In-Flight-Limit", strconv.Itoa(maxConcurrent))
 			select {
-			case requestsPool <- struct{}{}:
-				defer func() { <-requestsPool }()
-				next.ServeHTTP(w, r)
-
+			case capacity <- struct{}{}:
+				defer func() { <-capacity }()
+				next.ServeHTTP(responseWriter, request)
 			default:
-				w.Header().Set("Retry-After", strconv.Itoa(delaySeconds))
-				httpx.RespondWithJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Service is at capacity"})
+				responseWriter.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+				httpx.RespondWithJSON(responseWriter, http.StatusServiceUnavailable, map[string]string{"error": "Service is at capacity"})
 			}
 		})
 	}
-
 }
 
 func SearchThrottle(renderer *templates.Renderer) func(http.Handler) http.Handler {
-	respondErrorLimiter := func(w http.ResponseWriter, r *http.Request, rls rateLimitState) {
-		if err := httpx.RespondWithErrorPage(w, renderer, http.StatusTooManyRequests, "Search Is Busy", "Try again shortly."); err != nil {
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		}
-	}
-	options := rateLimitOptions{
+	return fixedWindowRateLimiter(rateLimitOptions{
 		window:  time.Second,
 		maximum: 5,
-		key:     func(r *http.Request) string { return "search" },
-		onLimit: respondErrorLimiter,
-	}
-	return func(next http.Handler) http.Handler {
-		return fixedWindowRateLimiter(options)(next)
-	}
+		key:     func(*http.Request) string { return "product-search" },
+		onLimit: func(responseWriter http.ResponseWriter, _ *http.Request, _ rateLimitState) {
+			if err := httpx.RespondWithErrorPage(responseWriter, renderer, http.StatusTooManyRequests, "Search Is Busy", "Try again shortly."); err != nil {
+				http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			}
+		},
+	})
 }
 
 type rateLimitCounter struct {
@@ -258,17 +272,16 @@ func (limiter *fixedWindowLimiter) reject(responseWriter http.ResponseWriter, re
 }
 
 func fixedWindowRateLimiter(options rateLimitOptions) middleware {
-	validateRateLimitOptions(options)
 	limiter := newFixedWindowLimiter(options)
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			state, stop := limiter.consume(r)
-			if stop {
-				limiter.reject(w, r, state)
+		return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			state, limited := limiter.consume(request)
+			if limited {
+				limiter.reject(responseWriter, request, state)
 				return
 			}
-			setRateLimitHeaders(w, state)
-			next.ServeHTTP(w, r)
+			setRateLimitHeaders(responseWriter, state)
+			next.ServeHTTP(responseWriter, request)
 		})
 	}
 }

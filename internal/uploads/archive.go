@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +67,9 @@ func ExtractTaxDocumentArchive(encryptionKeyring Keyring, contents []byte, extra
 	plannedEntries := make([]plannedArchiveEntry, 0, len(archiveReader.File))
 	for _, entry := range archiveReader.File {
 		entryDestination := filepath.Join(importDirectory, entry.Name)
+		if filepath.IsAbs(entry.Name) || strings.Contains(entry.Name, "\\") || !isInsideDirectory(importDirectory, entryDestination) || entry.FileInfo().Mode()&os.ModeSymlink != 0 {
+			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Archive contains an unsafe entry path.", StatusCode: 400}
+		}
 		if isIgnoredArchiveEntry(entry.Name) {
 			continue
 		}
@@ -79,9 +81,9 @@ func ExtractTaxDocumentArchive(encryptionKeyring Keyring, contents []byte, extra
 		if err != nil {
 			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Choose a valid ZIP archive.", StatusCode: 400}
 		}
-		contentType, _, accepted := detectDocumentType(entryContents)
-		if !accepted {
-			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Document type not supported.", StatusCode: 400}
+		contentType, _, valid := detectDocumentType(entryContents)
+		if !valid {
+			return ExtractedTaxDocumentArchive{}, &ArchiveImportError{Message: "Archive contains an unsupported tax document.", StatusCode: 400}
 		}
 		storedContents, encrypted, err := encryptDocument(entryContents, encryptionKeyring)
 		if err != nil {
@@ -90,11 +92,6 @@ func ExtractTaxDocumentArchive(encryptionKeyring Keyring, contents []byte, extra
 		storagePath := entryDestination
 		if encrypted {
 			storagePath += ".enc"
-		}
-		rsult, err := isInsideDirectory(importDirectory, storagePath)
-		if !rsult || entry.Mode().Type() & fs.ModeSymlink != 0 ||
-strings.Contains(storagePath, "\\") || filepath.IsAbs(entry.Name) || err != nil{
-	return ExtractedTaxDocumentArchive{}, fmt.Errorf("Invalid directory or symlink file %v", err)
 		}
 		plannedEntries = append(plannedEntries, plannedArchiveEntry{
 			destination: storagePath, contents: storedContents, encrypted: encrypted,
@@ -164,7 +161,7 @@ func isIgnoredArchiveEntry(entryName string) bool {
 
 func DiscardExtractedTaxDocumentArchive(archive ExtractedTaxDocumentArchive) error {
 	relativePath, err := filepath.Rel(archive.extractionDirectory, archive.ImportDirectory)
-	if err != nil || relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) || strings.Contains(relativePath, string(filepath.Separator)) || filepath.IsAbs(relativePath) {
+	if err != nil || relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) || strings.Contains(relativePath, string(filepath.Separator)) {
 		return fmt.Errorf("refuse to remove path outside the import directory: %s", archive.ImportDirectory)
 	}
 	if err := os.RemoveAll(archive.ImportDirectory); err != nil {
@@ -193,14 +190,7 @@ func discardArchiveAfterWriteFailure(archive ExtractedTaxDocumentArchive, err er
 	return ExtractedTaxDocumentArchive{}, err
 }
 
-func isInsideDirectory(base, destination string) (bool, error) {
-	relativePath, err := filepath.Rel(base, destination)
-	if err != nil {
-		return false, err
-	}
-	if relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, ".." + string(filepath.Separator)) ||
-filepath.IsAbs(relativePath) {
-	return false, errors.New("Archive entry escapes the extraction directory")
-	}
-	return true, nil
+func isInsideDirectory(directory, candidatePath string) bool {
+	relativePath, err := filepath.Rel(directory, candidatePath)
+	return err == nil && relativePath != "." && relativePath != ".." && !strings.HasPrefix(relativePath, ".."+string(filepath.Separator))
 }

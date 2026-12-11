@@ -37,14 +37,15 @@
           type="email"
           autocomplete="email"
           value="{{.Current.User.Email}}"
-          required /></label>
-      <label>Password<input
+          required /></label
+      ><label
+        >Current password<input
           name="currentPassword"
           type="password"
-          autocomplete="password"
-          required /></label>
-      
-      <button type="submit">Change email</button>
+          autocomplete="current-password"
+          maxlength="128"
+          required /></label
+      ><button type="submit">Change email</button>
     </form>
   </article>
   <article class="card">

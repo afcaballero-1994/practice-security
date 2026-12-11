@@ -56,7 +56,7 @@ type currentUserView struct {
 
 type reviewView struct {
 	Review
-	CanEdit  bool
+	CanEdit bool
 }
 
 type Handler struct {
@@ -241,8 +241,8 @@ func makeReviewViews(reviews []Review, current *currentUserView) []reviewView {
 	viewReviews := make([]reviewView, 0, len(reviews))
 	for _, review := range reviews {
 		viewReviews = append(viewReviews, reviewView{
-			Review:   review,
-			CanEdit:  current != nil && current.ID == review.UserID,
+			Review:  review,
+			CanEdit: current != nil && current.ID == review.UserID,
 		})
 	}
 	return viewReviews

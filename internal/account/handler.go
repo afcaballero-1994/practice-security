@@ -62,12 +62,11 @@ func (handler *Handler) Page(responseWriter http.ResponseWriter, request *http.R
 	if !ok {
 		return
 	}
-	handler.logger.Event("account_accessed", map[string]any{
-		"userId": current.User.ID,
-		"email": current.User.Email,
+	_ = handler.logger.Event("account_accessed", map[string]any{
+		"userId":    current.User.ID,
+		"email":     current.User.Email,
 		"expiresAt": formatTimestamp(current.Session.ExpiresAt),
 	})
-	
 	if err := handler.renderPage(responseWriter, http.StatusOK, current, ""); err != nil {
 		handler.internalError(responseWriter, request, err)
 	}
@@ -78,10 +77,16 @@ func (handler *Handler) UpdateEmail(responseWriter http.ResponseWriter, request 
 	if !ok || !handler.verifyCSRF(responseWriter, request, current.Session.CSRFToken) {
 		return
 	}
+	currentPassword, passwordErr := httpx.FormValue(request, "currentPassword")
 	email, emailErr := httpx.FormValue(request, "email")
-	cupasswd, passwdErr := httpx.FormValue(request, "currentPassword")
-	if emailErr != nil || passwdErr != nil{
+	if passwordErr != nil || emailErr != nil {
 		handler.errorPage(responseWriter, http.StatusBadRequest, "Invalid Request", "The submitted form is invalid.")
+		return
+	}
+	if currentPassword == "" || !passwords.Verify(currentPassword, current.User.PasswordHash) {
+		if err := handler.renderPage(responseWriter, http.StatusForbidden, current, "Re-enter your current password to change your email."); err != nil {
+			handler.internalError(responseWriter, request, err)
+		}
 		return
 	}
 	email = accounts.NormalizeEmail(email)
@@ -96,14 +101,6 @@ func (handler *Handler) UpdateEmail(responseWriter http.ResponseWriter, request 
 		handler.internalError(responseWriter, request, err)
 		return
 	}
-	
-	if !passwords.Verify(cupasswd, current.User.PasswordHash) || cupasswd == ""{
-		if err = handler.renderPage(responseWriter, http.StatusForbidden, current, "Re-enter your current password"); err != nil{
-			handler.internalError(responseWriter, request, err)
-		}
-		return
-	}
-	
 	if found && existingUser.ID != current.User.ID {
 		if err := handler.renderPage(responseWriter, http.StatusConflict, current, "Email is already in use."); err != nil {
 			handler.internalError(responseWriter, request, err)

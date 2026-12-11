@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -29,22 +30,24 @@ type authPage struct {
 }
 
 type authHandler struct {
-	accounts       *accounts.Store
-	renderer       *templates.Renderer
-	logger         *logging.Logger
-	mfa            *mfa.Store
-	passwordResets *passwordreset.Store
-	appOrigin      string
+	accounts         *accounts.Store
+	renderer         *templates.Renderer
+	logger           *logging.Logger
+	trustedProxyHops int
+	mfa              *mfa.Store
+	passwordResets   *passwordreset.Store
+	appOrigin        string
 }
 
-func newAuthHandler(accountStore *accounts.Store, mfaStore *mfa.Store, passwordResetStore *passwordreset.Store, renderer *templates.Renderer, logger *logging.Logger, appOrigin string) *authHandler {
+func newAuthHandler(accountStore *accounts.Store, mfaStore *mfa.Store, passwordResetStore *passwordreset.Store, renderer *templates.Renderer, logger *logging.Logger, appOrigin string, trustedProxyHops int) *authHandler {
 	return &authHandler{
-		accounts:       accountStore,
-		renderer:       renderer,
-		logger:         logger,
-		mfa:            mfaStore,
-		passwordResets: passwordResetStore,
-		appOrigin:      appOrigin,
+		accounts:         accountStore,
+		renderer:         renderer,
+		logger:           logger,
+		trustedProxyHops: trustedProxyHops,
+		mfa:              mfaStore,
+		passwordResets:   passwordResetStore,
+		appOrigin:        appOrigin,
 	}
 }
 
@@ -96,6 +99,18 @@ func (handler *authHandler) Login(responseWriter http.ResponseWriter, request *h
 		return
 	}
 
+	if passwords.NeedsRehash(user.PasswordHash) {
+		passwordHash, err := passwords.Hash(password)
+		if err != nil {
+			handler.internalError(responseWriter, request, err)
+			return
+		}
+		if err := handler.accounts.UpdatePasswordHash(request.Context(), user.ID, passwordHash); err != nil {
+			handler.internalError(responseWriter, request, err)
+			return
+		}
+	}
+
 	challengeToken := totpLoginChallengeToken(request)
 	if err := handler.mfa.DeleteChallenge(request.Context(), challengeToken); err != nil {
 		handler.internalError(responseWriter, request, err)
@@ -110,19 +125,6 @@ func (handler *authHandler) Login(responseWriter http.ResponseWriter, request *h
 		setTOTPLoginChallengeCookie(responseWriter, challenge)
 		http.Redirect(responseWriter, request, "/login/totp", http.StatusFound)
 		return
-	}
-	needRehash := passwords.NeedsRehash(user.PasswordHash)
-	if needRehash {
-		newHash, err := passwords.Hash(password)
-		if err != nil {
-			handler.internalError(responseWriter, request, err)
-			return
-		}
-		err = handler.accounts.UpdatePasswordHash(request.Context(), user.ID, newHash)
-		if err != nil {
-			handler.internalError(responseWriter, request, err)
-			return
-		}
 	}
 
 	session, err := handler.accounts.CreateSession(request.Context(), user.ID)
@@ -171,14 +173,14 @@ func (handler *authHandler) Signup(responseWriter http.ResponseWriter, request *
 		return
 	}
 
+	if blocked := botdetection.ProtectSignup(responseWriter, request, handler.renderer); blocked {
+		return
+	}
 	email, emailErr := httpx.FormValue(request, "email")
 	displayName, displayNameErr := httpx.FormValue(request, "displayName")
 	password, passwordErr := httpx.FormValue(request, "password")
 	if emailErr != nil || displayNameErr != nil || passwordErr != nil {
 		handler.invalidForm(responseWriter)
-		return
-	}
-	if botdetection.ProtectSignup(responseWriter, request, handler.renderer) {
 		return
 	}
 	email = accounts.NormalizeEmail(email)
@@ -252,13 +254,13 @@ func parseForm(maxBodyBytes int64, renderer *templates.Renderer) middleware {
 }
 
 func (handler *authHandler) Logout(responseWriter http.ResponseWriter, request *http.Request) {
-	current_session, found, err := sessions.Current(request, handler.accounts)
+	current, found, err := sessions.Current(request, handler.accounts)
 	if err != nil {
 		handler.internalError(responseWriter, request, err)
 		return
 	}
 	if found {
-		if err := handler.accounts.RevokeSession(request.Context(), current_session.Session.Token); err != nil {
+		if err := handler.accounts.RevokeSession(request.Context(), current.Session.Token); err != nil {
 			handler.internalError(responseWriter, request, err)
 			return
 		}
@@ -307,13 +309,21 @@ func (handler *authHandler) internalError(responseWriter http.ResponseWriter, re
 	}
 }
 
-func (handler *authHandler) logAuthenticationEvent(_ *http.Request, eventName string, fields map[string]any) {
-	_ = handler.logger.Event(eventName, fields)
+func (handler *authHandler) logAuthenticationEvent(request *http.Request, eventName string, fields map[string]any) {
+	eventFields := make(map[string]any, len(fields)+4)
+	maps.Copy(eventFields, fields)
+	eventFields["requestId"] = requestID(request.Context()).String()
+	eventFields["sourceIp"] = clientIPKeyWithTrustedProxies(handler.trustedProxyHops)(request)
+	eventFields["userId"] = fields["userId"]
+	eventFields["outcome"] = "failure"
+	if success, _ := fields["success"].(bool); success {
+		eventFields["outcome"] = "success"
+	}
+	_ = handler.logger.Event(eventName, eventFields)
 }
 
 func safeReturnTo(value string) string {
-	result := returnto.Safe(value)
-	return result
+	return returnto.Safe(value)
 }
 
 func nullableUserID(user accounts.User, found bool) any {

@@ -13,6 +13,8 @@ import (
 	"github.com/bootdotdev/learn-web-security/internal/templates"
 )
 
+const maximumBodyLength = 1000
+
 type listPageView struct {
 	templates.Page
 	DisplayName string
@@ -99,7 +101,7 @@ func (handler *Handler) Edit(responseWriter http.ResponseWriter, request *http.R
 	if !ok {
 		return
 	}
-	review, found := handler.requireReview(responseWriter, request, current.User.ID)
+	review, found := handler.requireOwned(responseWriter, request, current.User.ID)
 	if !found {
 		return
 	}
@@ -113,7 +115,7 @@ func (handler *Handler) Update(responseWriter http.ResponseWriter, request *http
 	if !ok || !handler.verifyCSRF(responseWriter, request, current.Session.CSRFToken) {
 		return
 	}
-	review, found := handler.requireReview(responseWriter, request, current.User.ID)
+	review, found := handler.requireOwned(responseWriter, request, current.User.ID)
 	if !found {
 		return
 	}
@@ -149,7 +151,7 @@ func (handler *Handler) Delete(responseWriter http.ResponseWriter, request *http
 	if !ok || !handler.verifyCSRF(responseWriter, request, current.Session.CSRFToken) {
 		return
 	}
-	review, found := handler.requireReview(responseWriter, request, current.User.ID)
+	review, found := handler.requireOwned(responseWriter, request, current.User.ID)
 	if !found {
 		return
 	}
@@ -160,7 +162,7 @@ func (handler *Handler) Delete(responseWriter http.ResponseWriter, request *http
 	http.Redirect(responseWriter, request, "/account/reviews", http.StatusFound)
 }
 
-func (handler *Handler) requireReview(responseWriter http.ResponseWriter, request *http.Request, userID int64) (Review, bool) {
+func (handler *Handler) requireOwned(responseWriter http.ResponseWriter, request *http.Request, userID int64) (Review, bool) {
 	reviewID, valid := httpx.ParseSafeInteger(request.PathValue("id"))
 	if !valid {
 		handler.reviewNotFound(responseWriter)
@@ -175,7 +177,6 @@ func (handler *Handler) requireReview(responseWriter http.ResponseWriter, reques
 		handler.reviewNotFound(responseWriter)
 		return Review{}, false
 	}
-	
 	return review, true
 }
 
@@ -236,9 +237,6 @@ func parseRating(value string) (int64, bool) {
 }
 
 func parseBody(value string) (string, bool) {
-	trimmedString := strings.TrimSpace(value)
-	if utf8.RuneCountInString(trimmedString) > 1000 || trimmedString == "" {
-		return "", false
-	}
-	return trimmedString, true
+	body := strings.TrimSpace(value)
+	return body, body != "" && utf8.RuneCountInString(body) <= maximumBodyLength
 }

@@ -1,5 +1,3 @@
-//lint:file-ignore U1000 Some code in this file is used later
-
 package uploads
 
 import (
@@ -21,8 +19,8 @@ type StoredDocument struct {
 }
 
 func StoreDocument(contents []byte, uploadDirectory string, encryptionKeyring Keyring) (StoredDocument, bool, error) {
-	contentType, fileExtension, accepted := detectDocumentType(contents)
-	if !accepted {
+	contentType, extension, valid := detectDocumentType(contents)
+	if !valid {
 		return StoredDocument{}, false, nil
 	}
 	storedContents, encrypted, err := encryptDocument(contents, encryptionKeyring)
@@ -33,11 +31,10 @@ func StoreDocument(contents []byte, uploadDirectory string, encryptionKeyring Ke
 		return StoredDocument{}, false, fmt.Errorf("create upload directory: %w", err)
 	}
 	identifier := uuid.NewV4()
-	storagePath := filepath.Join(uploadDirectory, identifier.String())
-	storagePath += fileExtension
 	if encrypted {
-		storagePath += ".enc"
+		extension = ".enc"
 	}
+	storagePath := filepath.Join(uploadDirectory, identifier.String()+extension)
 	if err := writeDocument(storagePath, storedContents, encrypted); err != nil {
 		return StoredDocument{}, false, err
 	}
@@ -60,20 +57,20 @@ func detectDocumentType(contents []byte) (string, string, bool) {
 	return "", "", false
 }
 
-func encryptDocument(contents []byte, sha Keyring) (string, bool, error) {
-	res, err := sha.Encrypt(contents)
+func encryptDocument(contents []byte, encryptionKeyring Keyring) (string, bool, error) {
+	storedContents, err := encryptionKeyring.Encrypt(contents)
 	if err != nil {
-		return "", false, fmt.Errorf("Encryptdocument: %w", err)
+		return "", false, fmt.Errorf("encrypt tax document: %w", err)
 	}
-	return res, true, nil
+	return storedContents, true, nil
 }
 
-func decryptDocument(storedContents string, keyring Keyring) ([]byte, error) {
-	res, err := keyring.Decrypt(storedContents)
+func decryptDocument(storedContents string, encryptionKeyring Keyring) ([]byte, error) {
+	contents, err := encryptionKeyring.Decrypt(storedContents)
 	if err != nil {
-		return nil, fmt.Errorf("decrypting document: %w", err)
+		return nil, fmt.Errorf("decrypt tax document: %w", err)
 	}
-	return res, nil
+	return contents, nil
 }
 
 func writeDocument(storagePath, storedContents string, encrypted bool) error {

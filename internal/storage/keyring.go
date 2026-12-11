@@ -1,5 +1,3 @@
-//lint:file-ignore U1000 Some code in this file is used later
-
 package storage
 
 import (
@@ -62,53 +60,44 @@ func (keyring *Keyring) ActiveVersion() string {
 }
 
 func (keyring *Keyring) Encrypt(plaintext []byte) (string, error) {
-	k, err := requireKeyring(keyring)
+	configuredKeyring, err := requireKeyring(keyring)
 	if err != nil {
 		return "", err
 	}
-	key, ok := k.keys[k.activeVersion]
-	if !ok {
-		return "", errors.New("a valid version is required got")
+	key, exists := configuredKeyring.keys[configuredKeyring.activeVersion]
+	if !exists {
+		return "", errors.New("the keyring does not contain its active encryption key")
 	}
-	encryptedPayload, err := Encrypt(plaintext, key)
+	payload, err := encrypt(plaintext, key, configuredKeyring.randomSource)
 	if err != nil {
 		return "", err
 	}
-	result, err := serializeEncryptedPayload(versionedEncryptedPayload{
-		KeyVersion: k.activeVersion,
-		Nonce:      encryptedPayload.Nonce,
-		AuthTag:    encryptedPayload.AuthTag,
-		Ciphertext: encryptedPayload.Ciphertext,
+	return serializeEncryptedPayload(versionedEncryptedPayload{
+		KeyVersion: configuredKeyring.activeVersion,
+		Nonce:      payload.Nonce,
+		AuthTag:    payload.AuthTag,
+		Ciphertext: payload.Ciphertext,
 	})
-	if err != nil {
-		return "", err
-	}
-	return result, nil
 }
 
 func (keyring *Keyring) Decrypt(serialized string) ([]byte, error) {
-	k, err := requireKeyring(keyring)
+	configuredKeyring, err := requireKeyring(keyring)
 	if err != nil {
 		return nil, err
 	}
-	versionedPayload, err := deserializeEncryptedPayload(serialized)
+	payload, err := deserializeEncryptedPayload(serialized)
 	if err != nil {
 		return nil, err
 	}
-	_, ok := k.keys[versionedPayload.KeyVersion]
-	if !ok {
-		return nil, errors.New("version not supported")
+	key, exists := configuredKeyring.keys[payload.KeyVersion]
+	if !exists {
+		return nil, fmt.Errorf("unknown encryption key version: %s", payload.KeyVersion)
 	}
-	result, err := Decrypt(EncryptedPayload{
-		Nonce:      versionedPayload.Nonce,
-		AuthTag:    versionedPayload.AuthTag,
-		Ciphertext: versionedPayload.Ciphertext,
-	}, k.keys[versionedPayload.KeyVersion])
-	if err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	return Decrypt(EncryptedPayload{
+		Nonce:      payload.Nonce,
+		AuthTag:    payload.AuthTag,
+		Ciphertext: payload.Ciphertext,
+	}, key)
 }
 
 func requireKeyring(keyring *Keyring) (*Keyring, error) {

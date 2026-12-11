@@ -28,7 +28,7 @@ type Store struct {
 	database *sql.DB
 	queries  *dbgen.Queries
 	now      func() time.Time
-	random io.Reader
+	random   io.Reader
 }
 
 func NewStore(database *sql.DB) *Store {
@@ -36,13 +36,12 @@ func NewStore(database *sql.DB) *Store {
 }
 
 func (store *Store) Create(ctx context.Context, userID int64) (Token, error) {
-	now := store.now().UTC()
 	tokenBytes := make([]byte, 32)
 	if _, err := io.ReadFull(store.random, tokenBytes); err != nil {
-		return Token{}, fmt.Errorf("Error: Generate passwrod reset token: %w", err)
+		return Token{}, fmt.Errorf("generate password reset token: %w", err)
 	}
 	value := hex.EncodeToString(tokenBytes)
-	expiresAt := now.Add(tokenTTL)
+	expiresAt := store.now().UTC().Add(tokenTTL)
 	if err := store.queries.CreatePasswordResetToken(ctx, dbgen.CreatePasswordResetTokenParams{
 		UserID:    userID,
 		TokenHash: hashToken(value),
@@ -85,8 +84,8 @@ func (store *Store) ResetPassword(ctx context.Context, value, passwordHash strin
 	defer transaction.Rollback()
 	queries := store.queries.WithTx(transaction)
 	userID, err := queries.ConsumePasswordResetToken(ctx, dbgen.ConsumePasswordResetTokenParams{
+		Now:       &now,
 		TokenHash: hashToken(value),
-		Now: &now,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		if commitErr := transaction.Commit(); commitErr != nil {
@@ -128,9 +127,8 @@ func (store *Store) ResetPassword(ctx context.Context, value, passwordHash strin
 }
 
 func hashToken(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	
-	return hex.EncodeToString(sum[:])
+	tokenHash := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(tokenHash[:])
 }
 
 func formatTimestamp(timestamp time.Time) string {
