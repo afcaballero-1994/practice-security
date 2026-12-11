@@ -1,9 +1,7 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/bootdotdev/learn-web-security/internal/accounts"
 	"github.com/bootdotdev/learn-web-security/internal/auth/sessions"
@@ -28,13 +26,12 @@ type orderItemResponse struct {
 }
 
 type productResponse struct {
-	ID int64 `json:"id"`
-	Name string `json:"name"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
 	Description string `json:"description"`
-	ImagePath string `json:"image_path"`
-	PriceCents int64 `json:"price_cents"`
+	ImagePath   string `json:"image_path"`
+	PriceCents  int64  `json:"price_cents"`
 }
-
 
 type Handler struct {
 	accountStore      *accounts.Store
@@ -66,14 +63,14 @@ func (handler *Handler) AccountOrders(responseWriter http.ResponseWriter, reques
 	response := make([]integrationOrderResponse, 0, len(orders))
 
 	for _, o := range orders {
-		response = append(response, integrationOrderResponse {
-			ID: o.ID,
-			Status: o.Status,
+		response = append(response, integrationOrderResponse{
+			ID:         o.ID,
+			Status:     o.Status,
 			TotalCents: o.TotalCents,
-			CreatedAt: o.CreatedAt,
+			CreatedAt:  o.CreatedAt,
 		})
 	}
-	
+
 	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"orders": response})
 }
 
@@ -97,13 +94,13 @@ func (handler *Handler) Order(responseWriter http.ResponseWriter, request *http.
 		return
 	}
 
-	rorder := integrationOrderResponse {
-		ID: order.ID,
-		Status: order.Status,
+	rorder := integrationOrderResponse{
+		ID:         order.ID,
+		Status:     order.Status,
 		TotalCents: order.TotalCents,
-		CreatedAt: order.CreatedAt,
+		CreatedAt:  order.CreatedAt,
 	}
-	
+
 	items, err := handler.orderStore.ListItems(request.Context(), order.ID)
 	if err != nil {
 		handler.internalError(responseWriter, request, err)
@@ -125,12 +122,12 @@ func (handler *Handler) Products(responseWriter http.ResponseWriter, request *ht
 	}
 	response := make([]productResponse, 0, len(products))
 	for _, p := range products {
-		response = append(response, productResponse {
-			ID: p.ID,
-			Name: p.Name,
+		response = append(response, productResponse{
+			ID:          p.ID,
+			Name:        p.Name,
 			Description: p.Description,
-			ImagePath: p.ImagePath,
-			PriceCents: p.CostCents,
+			ImagePath:   p.ImagePath,
+			PriceCents:  p.CostCents,
 		})
 	}
 	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"products": response})
@@ -143,26 +140,41 @@ func (handler *Handler) ProductsOption(rw http.ResponseWriter, r *http.Request) 
 }
 
 func (handler *Handler) WarehouseOrders(responseWriter http.ResponseWriter, request *http.Request) {
+	apikey := request.Header.Get("X-API-Key")
+	keyfound, found, err := handler.apiStore.FindKey(request.Context(), apikey)
+	if err != nil {
+		handler.internalError(responseWriter, request, err)
+		return
+	}
+	if !found {
+		httpx.RespondWithJSON(responseWriter, http.StatusUnauthorized, map[string]any{
+			"error": "Invalid API key",
+		})
+		return
+	}
+	if keyfound.Scope != "orders:read" {
+		httpx.RespondWithJSON(responseWriter, http.StatusForbidden, map[string]any{
+			"error": "API key scope is not allowed",
+		})
+		return
+	}
+	quota, err := handler.apiStore.ConsumeQuota(request.Context(), keyfound.ID)
+	if err != nil {
+		handler.internalError(responseWriter, request, err)
+		return
+	}
+	SetQuotaHeaders(responseWriter, quota)
+	if !quota.Allowed {
+		RespondWithQuotaExhausted(responseWriter, quota)
+		return
+	}
+
 	orders, err := handler.orderStore.ListAll(request.Context())
 	if err != nil {
 		handler.internalError(responseWriter, request, err)
 		return
 	}
-	apikey := request.Header.Get("X-API-KEY")
 
-	keyfound, found, err := handler.apiStore.FindKey(request.Context(), apikey)
-	if !found || err != nil {
-		httpx.RespondWithJSON(responseWriter, http.StatusUnauthorized, map[string]any{
-			"error": fmt.Errorf("Error finding key %v", err),
-		})
-		return
-	}
-	if !strings.Contains(keyfound.Scope, "orders:read") {
-		httpx.RespondWithJSON(responseWriter, http.StatusForbidden, map[string]any{
-			"error": "Does not have authroization for this operation",
-		})
-		return
-	}
 	responses := make([]integrationOrderResponse, 0, len(orders))
 	for _, order := range orders {
 		responses = append(responses, integrationOrderResponse{
@@ -172,6 +184,7 @@ func (handler *Handler) WarehouseOrders(responseWriter http.ResponseWriter, requ
 	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{
 		"integration": "Warehouse Fulfillment Integration",
 		"orders":      responses,
+		"quota":       ToQuotaResponse(quota),
 	})
 }
 
