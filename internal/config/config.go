@@ -55,7 +55,6 @@ func LoadAttackerLab(workingDirectory string) (AttackerLabConfig, error) {
 	return ParseAttackerLab(processEnvironment(workingDirectory))
 }
 
-
 func Parse(environment map[string]string, workingDirectory string) (Config, error) {
 	apiKey, err := requireEnvironmentVariable(environment, "PAWPAL_API_KEY")
 	if err != nil {
@@ -99,7 +98,6 @@ func Parse(environment map[string]string, workingDirectory string) (Config, erro
 	if err != nil {
 		return Config{}, err
 	}
-	
 
 	return Config{
 		PawPalAPIKey:               apiKey,
@@ -131,7 +129,7 @@ func ParseAttackerLab(environment map[string]string) (AttackerLabConfig, error) 
 func readEnvFile(workingDirectory string) (map[string]string, error) {
 	envPath := filepath.Join(workingDirectory, ".env")
 	envMap, err := godotenv.Read(envPath)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("not able to load .env file: %v\n", err)
 		return nil, err
 	}
@@ -258,7 +256,6 @@ func normalizeEncryptionVersion(version string) (string, error) {
 	}
 	return normalized, nil
 }
-
 
 func requireEnvironmentVariable(environment map[string]string, name string) (string, error) {
 	value := environment[name]
