@@ -45,6 +45,13 @@ func assignRequestID(next http.Handler) http.Handler {
 	})
 }
 
+func securityHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+
+	expire := time.Now().UTC().Add(time.Hour * 24 * 180).Format(time.RFC3339)
+	fmt.Fprintf(w, "Contact: mailto:security@bearlysecure.example\nPolicy: https://bearlysecure.example/security-policy\nExpires: %s\n", expire)
+}
+
 func requestID(ctx context.Context) uuid.UUID {
 	identifier, _ := ctx.Value(requestIDContextKey).(uuid.UUID)
 	return identifier

@@ -251,6 +251,7 @@ func New(database *sql.DB, logger *logging.Logger, options Options) (*Applicatio
 			http.Error(responseWriter, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 	})
+	dynamicMux.HandleFunc("GET /.well-known/security.txt", securityHandler)
 
 	dynamicHandler := applyMiddleware(
 		dynamicMux,
