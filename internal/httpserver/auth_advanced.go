@@ -127,6 +127,7 @@ func (handler *authHandler) TOTPLogin(responseWriter http.ResponseWriter, reques
 		return
 	}
 	if !verified {
+		handler.failedLoginAlerts.Record(requestID(request.Context()), clientIPKeyWithTrustedProxies(handler.trustedProxyHops)(request), user.ID)
 		exhausted, err := handler.mfa.RecordChallengeFailure(request.Context(), challengeToken)
 		if err != nil {
 			handler.internalError(responseWriter, request, err)
@@ -296,6 +297,7 @@ func (handler *authHandler) RequestPasswordReset(responseWriter http.ResponseWri
 		handler.internalError(responseWriter, request, err)
 		return
 	}
+	handler.resetAlerts.Record(requestID(request.Context()), clientIPKeyWithTrustedProxies(handler.trustedProxyHops)(request), nullableUserID(user, found))
 	if !found {
 		handler.logAuthenticationEvent(request, "password_reset_request", map[string]any{
 			"email":         email,
